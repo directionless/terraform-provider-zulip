@@ -1,0 +1,88 @@
+# terraform-provider-zulip
+
+> [!NOTE]
+> This project, code and documentation alike, was generated with an LLM.
+> It has been tested only as far as the status note below says.
+> Caveat emptor: check it yourself before you rely on it.
+
+An OpenTofu (and Terraform) provider for [Zulip](https://zulip.com): create
+bots, subscribe them to channels, and hand their API keys to other systems
+without the keys ever landing in state.
+
+```hcl
+resource "zulip_bot" "ops" {          # state holds id, email: no key
+  full_name  = "ops"
+  short_name = "ops"
+}
+
+resource "zulip_channel_subscription" "ops_alerts" {
+  user_id = zulip_bot.ops.id
+  channel = "alerts"
+}
+
+ephemeral "zulip_bot_api_key" "ops" { # read at apply time, never stored
+  bot_id = zulip_bot.ops.id
+}
+
+resource "aws_ssm_parameter" "ops_zulip" {
+  name             = "/agents/ops/ro/zulip-api-key"
+  type             = "SecureString"
+  value_wo         = ephemeral.zulip_bot_api_key.ops.api_key
+  value_wo_version = 1                # bump to rotate
+}
+```
+
+Ephemeral resources and write-only arguments need OpenTofu 1.11+ (or
+Terraform 1.11+).
+
+## What it manages
+
+| | |
+|---|---|
+| `zulip_bot` | A bot owned by the provider's user. Rename it in place; a new `short_name` or `bot_type` makes a new bot. |
+| `zulip_channel_subscription` | One user (usually a bot) subscribed to one existing channel. |
+| `zulip_bot_api_key` (ephemeral) | A bot's current API key and email, read at apply time. |
+
+The provider authenticates as an organization administrator, from the
+`provider` block or `ZULIP_URL`, `ZULIP_EMAIL`, `ZULIP_API_KEY` and
+`ZULIP_CA_CERT_FILE` (for a server with a private CA). See `examples/`.
+
+Zulip behaviors to know about:
+
+- **Destroying a bot deactivates it.** Zulip never deletes users, so the
+  bot's email stays taken, and creating a bot with the same `short_name`
+  fails. Reactivate the old one in Zulip and `tofu import` it instead.
+- **Who can read a bot's API key.** On Zulip 12.0+, the bot's owner (the
+  provider's user, which created it) and organization administrators. On
+  older servers only the owner can, so run with the same credentials every
+  time.
+- **Subscriptions never create channels.** Zulip's API creates a channel
+  when you subscribe to a name that doesn't exist; this provider errors
+  instead.
+
+## Developing
+
+```bash
+make hooks     # once per clone
+make test      # unit tests
+make testacc   # acceptance tests against a real Zulip server
+```
+
+`make testacc` runs `scripts/zulip-test-server up`, which starts Zulip and
+its PostgreSQL, RabbitMQ, Redis and memcached in containers with Docker or
+Apple's `container` CLI, creates a realm and an admin, and writes the
+provider's settings to `.testserver/env`. The tests then run with OpenTofu
+(`TF_ACC_TERRAFORM_PATH`). The first start takes a few minutes; the server
+stays up between runs until `make testserver-down`.
+
+To try a local build with `tofu`, `make install` and point a `dev_overrides`
+block in `~/.tofurc` at `$(go env GOPATH)/bin`:
+
+```hcl
+provider_installation {
+  dev_overrides {
+    "registry.opentofu.org/directionless/zulip" = "/path/to/go/bin"
+  }
+  direct {}
+}
+```
