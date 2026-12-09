@@ -27,10 +27,16 @@ DIST := dist
 # The registry wants the version without its "v".
 REL_VERSION = $(patsubst v%,%,$(VERSION))
 
+# `make oci` stages the provider for an OpenTofu oci_mirror here: an OCI
+# image layout, tagged with the version (OCI tags can't hold "+", so build
+# metadata takes "_"). Not in $(DIST), whose files all go on the release.
+OCI_LAYOUT := oci-layout
+OCI_TAG = $(subst +,_,$(REL_VERSION))
+
 # The CLI the acceptance tests drive.
 TOFU ?= $(shell command -v tofu)
 
-.PHONY: help hooks build install test testacc testserver-up testserver-down lint guard vuln check dist clean release-major release-minor release-patch
+.PHONY: help hooks build install test testacc testserver-up testserver-down lint guard vuln check dist oci clean release-major release-minor release-patch
 
 help:
 	@echo "make hooks            use .githooks/ in this clone (once per clone)"
@@ -44,6 +50,7 @@ help:
 	@echo "make vuln             govulncheck (needs the network)"
 	@echo "make check            lint, guard, test and vuln: what CI runs"
 	@echo "make dist             registry-format zips, SHA256SUMS and manifest in $(DIST)/"
+	@echo "make oci              those zips as an OpenTofu OCI provider artifact in $(OCI_LAYOUT)/ (needs oras)"
 	@echo "make release-patch|minor|major   tag the next version and push the tag"
 	@echo "version: $(VERSION)"
 
@@ -99,7 +106,8 @@ check: lint guard test vuln
 # The layout OpenTofu's and Terraform's registries expect: one zip per
 # platform holding terraform-provider-zulip_v<version>, a SHA256SUMS of the
 # zips and manifest, and the manifest saying which plugin protocol the
-# provider speaks. The release workflow signs SHA256SUMS with GPG.
+# provider speaks. The release workflow signs SHA256SUMS with GPG when it
+# has a key.
 dist:
 	rm -rf ./$(DIST)
 	@set -e; for p in $(PLATFORMS); do \
@@ -114,8 +122,33 @@ dist:
 	cd $(DIST) && shasum -a 256 *.zip $(BINARY)_$(REL_VERSION)_manifest.json > $(BINARY)_$(REL_VERSION)_SHA256SUMS
 	@cat $(DIST)/$(BINARY)_$(REL_VERSION)_SHA256SUMS
 
+# The layout OpenTofu's oci_mirror installs from
+# (https://opentofu.org/docs/cli/oci_registries/provider-mirror/): an image
+# index with artifactType application/vnd.opentofu.provider, pointing at one
+# manifest per platform with artifactType
+# application/vnd.opentofu.provider-target, whose only layer is that
+# platform's release zip as archive/zip. Docker can't build this: it always
+# packs layers as tars. Built from $(DIST), so run `make dist` first. The
+# release workflow copies it to GHCR with `oras cp`.
+oci:
+	@command -v oras >/dev/null || { echo "oras not found: brew install oras"; exit 1; }
+	@ls $(DIST)/$(BINARY)_$(REL_VERSION)_*.zip >/dev/null 2>&1 || { echo "no $(REL_VERSION) zips in $(DIST)/: make dist first"; exit 1; }
+	rm -rf ./$(OCI_LAYOUT)
+	@set -e; tags=""; for p in $(PLATFORMS); do \
+		os=$${p%/*}; arch=$${p#*/}; \
+		(cd $(DIST) && oras push \
+			--artifact-type application/vnd.opentofu.provider-target \
+			--artifact-platform $$os/$$arch \
+			--oci-layout ../$(OCI_LAYOUT):$${os}_$${arch} \
+			$(BINARY)_$(REL_VERSION)_$${os}_$${arch}.zip:archive/zip); \
+		tags="$$tags $${os}_$${arch}"; \
+	done; \
+	oras manifest index create \
+		--artifact-type application/vnd.opentofu.provider \
+		--oci-layout $(OCI_LAYOUT):$(OCI_TAG) $$tags
+
 clean:
-	rm -rf ./$(BINARY) ./$(DIST)
+	rm -rf ./$(BINARY) ./$(DIST) ./$(OCI_LAYOUT)
 
 # Cut a release: bump the newest vX.Y.Z tag, tag HEAD with it and push the
 # tag, which starts .github/workflows/release.yml. Only from main, matching

@@ -104,6 +104,28 @@ provider_installation {
 
 `make release-patch` (or `-minor`, `-major`) tags `main` and pushes the tag;
 `.github/workflows/release.yml` then runs the checks, builds the registry
-layout with `make dist`, signs `SHA256SUMS` with the `GPG_PRIVATE_KEY` and
-`GPG_PASSPHRASE` repository secrets, and publishes the GitHub release that
-the OpenTofu registry reads.
+layout with `make dist`, pushes the same zips to GHCR as an OCI provider
+artifact (`make oci`), and publishes the GitHub release that the OpenTofu
+registry reads. If the `GPG_PRIVATE_KEY` and `GPG_PASSPHRASE` repository
+secrets are set, it also signs `SHA256SUMS`; without them the release is
+unsigned.
+
+### Installing from GHCR
+
+Each release is also at `ghcr.io/directionless/terraform-provider-zulip`,
+tagged with its version without the `v`. To have `tofu` install it from
+there, add an `oci_mirror` block to `~/.tofurc`:
+
+```hcl
+provider_installation {
+  oci_mirror {
+    repository_template = "ghcr.io/directionless/terraform-provider-zulip"
+    include             = ["registry.opentofu.org/directionless/zulip"]
+  }
+  direct {
+    exclude = ["registry.opentofu.org/directionless/zulip"]
+  }
+}
+```
+
+and use `source = "directionless/zulip"` as usual.

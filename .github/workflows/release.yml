@@ -1,12 +1,19 @@
 # Builds and publishes a release when a version tag is pushed. Cut one with
 # `make release-patch` (or -minor, -major).
 #
-# The assets are what the OpenTofu and Terraform registries read: one zip per
-# platform, a manifest, and SHA256SUMS with a detached GPG signature. Signing
-# needs two repository secrets:
+# The assets are what the OpenTofu registry reads: one zip per platform, a
+# manifest, and SHA256SUMS. Signing SHA256SUMS is optional: with no key
+# registered for the provider, OpenTofu installs it unverified. To sign, set
+# two repository secrets:
 #   GPG_PRIVATE_KEY  the armored private key (gpg --armor --export-secret-keys)
 #   GPG_PASSPHRASE   its passphrase (may be empty)
-# and the matching public key registered with the registry.
+# and register the matching public key with the registry. Without them the
+# release goes out with no SHA256SUMS.sig.
+#
+# The same zips are pushed to GHCR as an OpenTofu OCI provider artifact
+# (`make oci`), tagged with the version without its "v", for an oci_mirror
+# block in the CLI config. GHCR makes a new package private: make it public
+# once in the package settings, or tofu needs registry credentials.
 #
 # The release is created as a draft, every asset is uploaded, and only then
 # is it published: with immutable releases turned on for the repository,
@@ -25,9 +32,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write     # create the release
+      packages: write     # push the OCI provider artifact to GHCR
       id-token: write     # sign the build provenance
       attestations: write # store the build provenance
     env:
+      OCI_REPO: ghcr.io/${{ github.repository }}
       TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,7 +61,10 @@ jobs:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
-          [ -n "$GPG_PRIVATE_KEY" ] || { echo "the GPG_PRIVATE_KEY secret isn't set"; exit 1; }
+          if [ -z "$GPG_PRIVATE_KEY" ]; then
+            echo "::notice::GPG_PRIVATE_KEY isn't set: releasing without SHA256SUMS.sig"
+            exit 0
+          fi
           export GNUPGHOME="$RUNNER_TEMP/gnupg"
           mkdir -m 700 "$GNUPGHOME"
           echo "$GPG_PRIVATE_KEY" | gpg --batch --import
@@ -65,6 +77,24 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*.zip
+
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        with:
+          version: 1.4.0
+
+      - run: make oci VERSION="$TAG"
+
+      # Tags that don't parse as versions are ignored by OpenTofu, so no
+      # "latest".
+      - name: Push the OCI provider artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          echo "$GH_TOKEN" | oras login ghcr.io -u "$ACTOR" --password-stdin
+          tag="${TAG#v}"
+          tag="${tag//+/_}" # as the Makefile's OCI_TAG
+          oras cp --from-oci-layout "oci-layout:$tag" "$OCI_REPO:$tag"
 
       # --target main doesn't move the existing tag. GitHub records it as the
       # release's branch, and the release page counts "N commits to main since

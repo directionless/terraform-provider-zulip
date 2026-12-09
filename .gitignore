@@ -8,3 +8,5 @@
 *.tfstate.*
 # make dist output.
 /dist/
+# make oci output.
+/oci-layout/
