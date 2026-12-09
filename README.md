@@ -35,6 +35,19 @@ resource "aws_ssm_parameter" "ops_zulip" {
 Ephemeral resources and write-only arguments need OpenTofu 1.11+ (or
 Terraform 1.11+).
 
+## Status
+
+Early: v0.x, and the schema may still change.
+
+- **Tested:** the acceptance tests in `internal/provider` pass with OpenTofu
+  1.13 against a throwaway Zulip 13.4 server (`make testacc`). They cover
+  creating, renaming, importing and replacing bots, reading their API keys
+  and logging in with them, and subscribing and unsubscribing, including
+  changes made in Zulip behind OpenTofu's back.
+- **Not tested:** the Terraform CLI, Zulip servers older than 13.4 (the
+  pre-12.0 path for reading API keys has never run), Zulip Cloud, and any
+  real production use.
+
 ## What it manages
 
 | | |
@@ -86,3 +99,11 @@ provider_installation {
   direct {}
 }
 ```
+
+## Releasing
+
+`make release-patch` (or `-minor`, `-major`) tags `main` and pushes the tag;
+`.github/workflows/release.yml` then runs the checks, builds the registry
+layout with `make dist`, signs `SHA256SUMS` with the `GPG_PRIVATE_KEY` and
+`GPG_PASSPHRASE` repository secrets, and publishes the GitHub release that
+the OpenTofu registry reads.

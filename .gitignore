@@ -1,0 +1,10 @@
+/terraform-provider-zulip
+# scripts/zulip-test-server's certs and credentials.
+/.testserver/
+# OpenTofu working files from trying the examples.
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+# make dist output.
+/dist/

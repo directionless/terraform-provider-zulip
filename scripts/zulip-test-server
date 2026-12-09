@@ -1,0 +1,203 @@
+#!/bin/sh
+# Runs a throwaway Zulip server for the acceptance tests, in containers:
+# Zulip itself plus PostgreSQL, RabbitMQ, Redis and memcached, the same
+# images docker-zulip's compose.yaml uses.
+#
+#   scripts/zulip-test-server up     start it, create a realm and an admin,
+#                                    and write the provider's env vars to
+#                                    .testserver/env
+#   scripts/zulip-test-server down   stop and remove everything
+#
+# Works with Docker (or anything docker-compatible on the PATH) or Apple's
+# `container` CLI; set ZULIP_TEST_RUNTIME to pick one. The containers find
+# each other by IP, since the two runtimes resolve names differently.
+#
+# Zulip serves HTTPS on https://zulip.localhost:$ZULIP_TEST_PORT (it insists
+# its hostname has a domain part; *.localhost resolves to loopback), with a
+# cert from a throwaway CA made here, which the provider trusts through
+# ZULIP_CA_CERT_FILE.
+set -eu
+
+# Pinned: the images in docker-zulip's compose.yaml for this Zulip release.
+ZULIP_IMAGE=ghcr.io/zulip/zulip-server:13.4-0
+POSTGRES_IMAGE=zulip/zulip-postgresql:14
+RABBITMQ_IMAGE=rabbitmq:4.2
+REDIS_IMAGE=redis:alpine
+MEMCACHED_IMAGE=memcached:alpine
+
+PORT="${ZULIP_TEST_PORT:-8443}"
+PREFIX=zulip-tf-test
+HOST=zulip.localhost
+NETWORK=$PREFIX
+ADMIN_EMAIL=admin@example.com
+# Not a secret: this server lives for one test run, on localhost.
+PASSWORD=tf-test-password
+
+cd "$(git rev-parse --show-toplevel)"
+STATE=.testserver
+
+die() {
+	echo "zulip-test-server: $*" >&2
+	exit 1
+}
+
+pick_runtime() {
+	if [ -n "${ZULIP_TEST_RUNTIME:-}" ]; then
+		RT=$ZULIP_TEST_RUNTIME
+	elif command -v docker >/dev/null; then
+		RT=docker
+	elif command -v container >/dev/null; then
+		RT=container
+	else
+		die "no container runtime: install Docker, or Apple's container CLI"
+	fi
+}
+
+# ip NAME: the container's IPv4 address on $NETWORK.
+ip() {
+	case $RT in
+	container)
+		"$RT" inspect "$1" | jq -r '.[0].networks[0].ipv4Address // .[0].networks[0].address' | cut -d/ -f1
+		;;
+	*)
+		"$RT" inspect "$1" | jq -r --arg n "$NETWORK" '.[0].NetworkSettings.Networks[$n].IPAddress'
+		;;
+	esac
+}
+
+# running NAME: whether the container is running.
+running() {
+	case $RT in
+	container) "$RT" ls | grep -q "^$1 " ;;
+	*) "$RT" ps --format '{{.Names}}' | grep -qx "$1" ;;
+	esac
+}
+
+run() {
+	name=$1
+	shift
+	"$RT" run -d --name "$PREFIX-$name" --network "$NETWORK" "$@" >/dev/null
+}
+
+make_certs() {
+	mkdir -p "$STATE/certs"
+	[ -f "$STATE/certs/zulip.combined-chain.crt" ] && return
+	cat >"$STATE/certs/leaf.cnf" <<-EOF
+		[req]
+		distinguished_name = dn
+		prompt = no
+		[dn]
+		CN = $HOST
+		[ext]
+		subjectAltName = DNS:$HOST
+		basicConstraints = CA:FALSE
+		keyUsage = digitalSignature,keyEncipherment
+		extendedKeyUsage = serverAuth
+	EOF
+	(
+		cd "$STATE/certs"
+		openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=zulip-tf-test CA" \
+			-keyout ca.key -out ca.pem 2>/dev/null
+		openssl req -newkey rsa:2048 -nodes -config leaf.cnf -keyout zulip.key -out leaf.csr 2>/dev/null
+		openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 30 \
+			-extfile leaf.cnf -extensions ext -out zulip.combined-chain.crt 2>/dev/null
+		chmod 644 zulip.key
+	)
+}
+
+up() {
+	command -v jq >/dev/null || die "needs jq"
+	# Apple's inspect succeeds with [] for a missing container.
+	if [ "$("$RT" inspect "$PREFIX-zulip" 2>/dev/null | jq length 2>/dev/null)" = 1 ]; then
+		echo "already running; 'down' first to start fresh"
+	else
+		make_certs
+		"$RT" network create "$NETWORK" >/dev/null 2>&1 || true
+
+		run database -e POSTGRES_DB=zulip -e POSTGRES_USER=zulip \
+			-e POSTGRES_PASSWORD="$PASSWORD" "$POSTGRES_IMAGE"
+		run memcached -e MEMCACHED_PASSWORD="$PASSWORD" "$MEMCACHED_IMAGE" sh -euc '
+			echo "mech_list: plain" > /home/memcache/memcached.conf
+			echo "zulip@$HOSTNAME:$MEMCACHED_PASSWORD" > /home/memcache/memcached-sasl-db
+			echo "zulip@localhost:$MEMCACHED_PASSWORD" >> /home/memcache/memcached-sasl-db
+			export SASL_CONF_PATH=/home/memcache/memcached.conf
+			export MEMCACHED_SASL_PWDB=/home/memcache/memcached-sasl-db
+			exec memcached -S'
+		run rabbitmq -e RABBITMQ_DEFAULT_USER=zulip -e RABBITMQ_DEFAULT_PASS="$PASSWORD" "$RABBITMQ_IMAGE"
+		run redis "$REDIS_IMAGE" redis-server --requirepass "$PASSWORD"
+
+		# Apple's runtime gives each container a 1 GB VM by default: too
+		# small for Zulip.
+		mem=""
+		[ "$RT" = container ] && mem="--memory 4G --cpus 4"
+		# shellcheck disable=SC2086 # $mem is a list of flags
+		run zulip $mem -p "127.0.0.1:$PORT:443" \
+			-v "$PWD/$STATE/certs:/data/certs/manual" \
+			-e CERTIFICATES=manual \
+			-e SETTING_EXTERNAL_HOST="$HOST:$PORT" \
+			-e SETTING_ZULIP_ADMINISTRATOR="$ADMIN_EMAIL" \
+			-e SETTING_REMOTE_POSTGRES_HOST="$(ip "$PREFIX-database")" \
+			-e SETTING_MEMCACHED_LOCATION="$(ip "$PREFIX-memcached"):11211" \
+			-e SETTING_RABBITMQ_HOST="$(ip "$PREFIX-rabbitmq")" \
+			-e SETTING_REDIS_HOST="$(ip "$PREFIX-redis")" \
+			-e SECRETS_postgres_password="$PASSWORD" \
+			-e SECRETS_memcached_password="$PASSWORD" \
+			-e SECRETS_rabbitmq_password="$PASSWORD" \
+			-e SECRETS_redis_password="$PASSWORD" \
+			-e SECRETS_secret_key="$PASSWORD-django-secret-key" \
+			"$ZULIP_IMAGE"
+	fi
+
+	url="https://$HOST:$PORT"
+	echo "waiting for Zulip at $url (the first start takes a few minutes)"
+	tries=0
+	# /health only answers loopback inside the container.
+	until curl -sf --cacert "$STATE/certs/ca.pem" "$url/api/v1/server_settings" >/dev/null 2>&1; do
+		tries=$((tries + 1))
+		running "$PREFIX-zulip" || {
+			"$RT" logs "$PREFIX-zulip" 2>&1 | tail -40
+			die "Zulip exited"
+		}
+		[ $tries -gt 120 ] && {
+			"$RT" logs "$PREFIX-zulip" 2>&1 | tail -40
+			die "Zulip didn't come up in 10 minutes"
+		}
+		sleep 5
+	done
+
+	fetch_key() {
+		resp=$(curl -sf --cacert "$STATE/certs/ca.pem" -X POST "$url/api/v1/fetch_api_key" \
+			--data-urlencode "username=$ADMIN_EMAIL" --data-urlencode "password=$PASSWORD") || return 1
+		echo "$resp" | jq -er .api_key
+	}
+	if ! key=$(fetch_key); then
+		"$RT" exec -u zulip "$PREFIX-zulip" /home/zulip/deployments/current/manage.py \
+			create_realm 'Terraform Test' "$ADMIN_EMAIL" 'Test Admin' --password "$PASSWORD"
+		key=$(fetch_key) || die "couldn't get the admin's API key"
+	fi
+
+	cat >"$STATE/env" <<-EOF
+		export ZULIP_URL=$url
+		export ZULIP_EMAIL=$ADMIN_EMAIL
+		export ZULIP_API_KEY=$key
+		export ZULIP_CA_CERT_FILE=$PWD/$STATE/certs/ca.pem
+	EOF
+	echo "Zulip is up at $url; the provider's settings are in $STATE/env"
+}
+
+down() {
+	for name in zulip database memcached rabbitmq redis; do
+		"$RT" rm -f "$PREFIX-$name" >/dev/null 2>&1 ||
+			{ "$RT" stop "$PREFIX-$name" >/dev/null 2>&1; "$RT" rm "$PREFIX-$name" >/dev/null 2>&1; } || true
+	done
+	"$RT" network rm "$NETWORK" >/dev/null 2>&1 || "$RT" network delete "$NETWORK" >/dev/null 2>&1 || true
+	rm -rf "$STATE"
+	echo "removed"
+}
+
+pick_runtime
+case "${1:-}" in
+up) up ;;
+down) down ;;
+*) die "usage: $0 up|down" ;;
+esac
