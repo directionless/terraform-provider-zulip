@@ -118,9 +118,14 @@ provider_installation {
 `.github/workflows/release.yml` then runs the checks, builds the registry
 layout with `make dist`, pushes the same zips to GHCR as an OCI provider
 artifact (`make oci`), and publishes the GitHub release that the OpenTofu
-registry reads. If the `GPG_PRIVATE_KEY` and `GPG_PASSPHRASE` repository
-secrets are set, it also signs `SHA256SUMS`; without them the release is
-unsigned.
+registry reads.
+
+The workflow signs `SHA256SUMS` with a GPG key used only for this provider,
+and fails without it: OpenTofu can't install an unsigned release from the
+registry (v0.0.4 and earlier are unsigned, so they don't install from there).
+The private key is the `GPG_PRIVATE_KEY` secret in the repository's `release`
+environment, which only `v*` tags can use. The public key is registered with
+the OpenTofu registry for this provider.
 
 ### Installing from GHCR
 

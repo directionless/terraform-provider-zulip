@@ -106,8 +106,8 @@ check: lint guard test vuln
 # The layout OpenTofu's and Terraform's registries expect: one zip per
 # platform holding terraform-provider-zulip_v<version>, a SHA256SUMS of the
 # zips and manifest, and the manifest saying which plugin protocol the
-# provider speaks. The release workflow signs SHA256SUMS with GPG when it
-# has a key.
+# provider speaks. The release workflow signs SHA256SUMS
+# with GPG.
 dist:
 	rm -rf ./$(DIST)
 	@set -e; for p in $(PLATFORMS); do \

@@ -2,13 +2,12 @@
 # `make release-patch` (or -minor, -major).
 #
 # The assets are what the OpenTofu registry reads: one zip per platform, a
-# manifest, and SHA256SUMS. Signing SHA256SUMS is optional: with no key
-# registered for the provider, OpenTofu installs it unverified. To sign, set
-# two repository secrets:
-#   GPG_PRIVATE_KEY  the armored private key (gpg --armor --export-secret-keys)
-#   GPG_PASSPHRASE   its passphrase (may be empty)
-# and register the matching public key with the registry. Without them the
-# release goes out with no SHA256SUMS.sig.
+# manifest, SHA256SUMS and its GPG signature. The signature isn't optional:
+# OpenTofu downloads SHA256SUMS.sig even when the registry has no key for the
+# provider, and fails the install if it's missing. The key is this provider's
+# alone, in the "release" environment's GPG_PRIVATE_KEY secret, armored and
+# with no passphrase. The environment only admits v* tags. The public key is
+# registered with the OpenTofu registry.
 #
 # The same zips are pushed to GHCR as an OpenTofu OCI provider artifact
 # (`make oci`), tagged with the version without its "v", for an oci_mirror
@@ -28,8 +27,31 @@ permissions:
   contents: read
 
 jobs:
-  release:
+  # The checks run code from dependencies and tools, so they get a read-only
+  # token and no signing key. The cache is fine: nothing from this job is
+  # published.
+  check:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # zizmor: ignore[cache-poisoning] v7.1.0; publishes nothing
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+          install-only: true
+      - run: make check
+
+  # Builds from source with no cache. Any run on main can write the cache and
+  # Go doesn't verify the compiled packages in it, so a tampered entry would
+  # end up in the binaries, signed as ours.
+  release:
+    needs: check
+    runs-on: ubuntu-latest
+    environment: release # holds GPG_PRIVATE_KEY
     permissions:
       contents: write     # create the release
       packages: write     # push the OCI provider artifact to GHCR
@@ -46,32 +68,24 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-
-      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-          install-only: true
-
-      - run: make check
+          cache: false
 
       - run: make dist VERSION="$TAG"
 
       - name: Sign SHA256SUMS
         env:
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
-          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
           if [ -z "$GPG_PRIVATE_KEY" ]; then
-            echo "::notice::GPG_PRIVATE_KEY isn't set: releasing without SHA256SUMS.sig"
-            exit 0
+            echo "::error::GPG_PRIVATE_KEY isn't set in the release environment, and OpenTofu can't install an unsigned release"
+            exit 1
           fi
           export GNUPGHOME="$RUNNER_TEMP/gnupg"
           mkdir -m 700 "$GNUPGHOME"
           echo "$GPG_PRIVATE_KEY" | gpg --batch --import
           fpr=$(gpg --batch --with-colons --list-secret-keys | awk -F: '/^fpr:/ { print $10; exit }')
           sums="dist/terraform-provider-zulip_${TAG#v}_SHA256SUMS"
-          gpg --batch --yes --pinentry-mode loopback --passphrase "$GPG_PASSPHRASE" \
-            --local-user "$fpr" --detach-sign --output "$sums.sig" "$sums"
+          gpg --batch --local-user "$fpr" --detach-sign --output "$sums.sig" "$sums"
           gpg --batch --verify "$sums.sig" "$sums"
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
