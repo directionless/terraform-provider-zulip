@@ -37,6 +37,27 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
+// singleLine checks a string attribute is one Zulip stores unchanged: it trims
+// channel names and turns newlines in descriptions into spaces, which would
+// otherwise show up as a change on every plan.
+type singleLine struct{}
+
+func (v singleLine) Description(_ context.Context) string {
+	return "must be a single line, without spaces at either end"
+}
+
+func (v singleLine) MarkdownDescription(ctx context.Context) string { return v.Description(ctx) }
+
+func (v singleLine) ValidateString(ctx context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	s := req.ConfigValue.ValueString()
+	if strings.TrimSpace(s) != s || strings.ContainsAny(s, "\r\n") {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid value", fmt.Sprintf("%q %s", s, v.Description(ctx)))
+	}
+}
+
 // oneOf checks a string attribute is one of values.
 func oneOf(values ...string) validator.String { return oneOfValidator(values) }
 

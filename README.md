@@ -6,7 +6,7 @@
 > Caveat emptor: check it yourself before you rely on it.
 
 An OpenTofu (and Terraform) provider for [Zulip](https://zulip.com): create
-bots, subscribe them to channels, and hand their API keys to other systems
+bots and channels, subscribe the bots, and hand their API keys to other systems
 without the keys ever landing in state.
 
 ```hcl
@@ -15,9 +15,13 @@ resource "zulip_bot" "ops" {          # state holds id, email: no key
   short_name = "ops"
 }
 
+resource "zulip_channel" "alerts" {
+  name = "alerts"
+}
+
 resource "zulip_channel_subscription" "ops_alerts" {
   user_id = zulip_bot.ops.id
-  channel = "alerts"
+  channel = zulip_channel.alerts.name
 }
 
 ephemeral "zulip_bot_api_key" "ops" { # read at apply time, never stored
@@ -43,7 +47,9 @@ Early: v0.x, and the schema may still change.
   1.13 against a throwaway Zulip 13.4 server (`make testacc`). They cover
   creating, renaming, importing and replacing bots, reading their API keys
   and logging in with them, and subscribing and unsubscribing, including
-  changes made in Zulip behind OpenTofu's back.
+  changes made in Zulip behind OpenTofu's back. The same goes for creating,
+  renaming, describing, importing and archiving channels. The tests pass as
+  an administrator and as a regular member.
 - **Not tested:** the Terraform CLI, Zulip servers older than 13.4 (the
   pre-12.0 path for reading API keys has never run), Zulip Cloud, and any
   real production use.
@@ -53,11 +59,14 @@ Early: v0.x, and the schema may still change.
 | | |
 |---|---|
 | `zulip_bot` | A bot owned by the provider's user. Rename it in place; a new `short_name` or `bot_type` makes a new bot. |
+| `zulip_channel` | A public channel, with its name and description. Needs Zulip 11.0+. |
 | `zulip_channel_subscription` | One user (usually a bot) subscribed to one existing channel. |
 | `zulip_bot_api_key` (ephemeral) | A bot's current API key and email, read at apply time. |
 
-The provider authenticates as an organization administrator, from the
-`provider` block or `ZULIP_URL`, `ZULIP_EMAIL`, `ZULIP_API_KEY` and
+The provider authenticates as a human user (Zulip doesn't let bots create
+bots) who may create bots and channels. By default that's any member; it
+doesn't have to be an administrator. Its credentials come from the `provider`
+block or `ZULIP_URL`, `ZULIP_EMAIL`, `ZULIP_API_KEY` and
 `ZULIP_CA_CERT_FILE` (for a server with a private CA). See `examples/`.
 
 Zulip behaviors to know about:
@@ -69,6 +78,9 @@ Zulip behaviors to know about:
   provider's user, which created it) and organization administrators. On
   older servers only the owner can, so run with the same credentials every
   time.
+- **Destroying a channel archives it.** Its messages are kept and its name
+  stays taken. Creating a channel with a taken name fails rather than adopting
+  the existing one: `tofu import` it instead.
 - **Subscriptions never create channels.** Zulip's API creates a channel
   when you subscribe to a name that doesn't exist; this provider errors
   instead.

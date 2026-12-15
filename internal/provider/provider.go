@@ -46,9 +46,9 @@ func (p *zulipProvider) Metadata(_ context.Context, _ provider.MetadataRequest, 
 
 func (p *zulipProvider) Schema(_ context.Context, _ provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		Description: "Manage Zulip bots and their channel subscriptions. Authenticate as an " +
-			"organization administrator: bots are owned by this user, and only the owner can " +
-			"read a bot's API key.",
+		Description: "Manage Zulip bots, channels and channel subscriptions. Authenticate as a " +
+			"human user who may create bots and channels; an administrator isn't needed unless " +
+			"your organization restricts those. The bots and channels belong to this user.",
 		Attributes: map[string]schema.Attribute{
 			"url": schema.StringAttribute{
 				Description: "The Zulip server's URL, such as https://chat.example.com. " +
@@ -117,6 +117,7 @@ func (p *zulipProvider) Configure(ctx context.Context, req provider.ConfigureReq
 func (p *zulipProvider) Resources(_ context.Context) []func() resource.Resource {
 	return []func() resource.Resource{
 		newBotResource,
+		newChannelResource,
 		newChannelSubscriptionResource,
 	}
 }

@@ -61,7 +61,7 @@ func TestProviderSchemaValid(t *testing.T) {
 	for _, d := range schemaResp.Diagnostics {
 		t.Errorf("%s: %s", d.Summary, d.Detail)
 	}
-	for _, name := range []string{"zulip_bot", "zulip_channel_subscription"} {
+	for _, name := range []string{"zulip_bot", "zulip_channel", "zulip_channel_subscription"} {
 		if _, ok := schemaResp.ResourceSchemas[name]; !ok {
 			t.Errorf("missing resource %s", name)
 		}

@@ -11,11 +11,11 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
 
-// testAccChannel creates a channel for a test, owned by the provider's user.
-func testAccChannel(t *testing.T) string {
+// testAccMakeChannel creates a channel for a test, owned by the provider's user.
+func testAccMakeChannel(t *testing.T) string {
 	t.Helper()
 	name := randName()
-	if err := testClient(t).CreateChannel(t.Context(), name, false); err != nil {
+	if _, err := testClient(t).CreateChannel(t.Context(), name, ""); err != nil {
 		t.Fatalf("creating channel %s: %v", name, err)
 	}
 	return name
@@ -41,7 +41,7 @@ func TestAccChannelSubscription(t *testing.T) {
 		t.Skip("acceptance test: set TF_ACC=1, or run `make testacc`")
 	}
 	testAccPreCheck(t)
-	channel := testAccChannel(t)
+	channel := testAccMakeChannel(t)
 	bot := randName()
 	var botID int64 // saved by the first step
 

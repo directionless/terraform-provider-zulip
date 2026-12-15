@@ -5,14 +5,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strconv"
 )
 
 // Channel is the subset of Zulip's channel (stream) object the provider reads.
 type Channel struct {
-	ID         int64  `json:"stream_id"`
-	Name       string `json:"name"`
-	InviteOnly bool   `json:"invite_only"`
+	ID          int64  `json:"stream_id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	IsArchived  bool   `json:"is_archived"`
 }
 
 // GetChannelID looks a channel up by name.
@@ -38,13 +38,39 @@ func (c *Client) GetChannel(ctx context.Context, id int64) (*Channel, error) {
 	return &out.Stream, nil
 }
 
-// CreateChannel creates a channel by subscribing the client's own user to it.
-func (c *Client) CreateChannel(ctx context.Context, name string, inviteOnly bool) error {
-	params := url.Values{
-		"subscriptions": {jsonParam([]map[string]string{{"name": name}})},
-		"invite_only":   {strconv.FormatBool(inviteOnly)},
+// CreateChannel creates a public channel with no subscribers and returns its
+// ID. It fails if the name is taken, including by an archived channel.
+func (c *Client) CreateChannel(ctx context.Context, name, description string) (int64, error) {
+	var out struct {
+		ID int64 `json:"id"`
 	}
-	return c.do(ctx, http.MethodPost, "/users/me/subscriptions", params, nil)
+	params := url.Values{
+		"name":        {name},
+		"description": {description},
+		"subscribers": {"[]"},
+	}
+	if err := c.do(ctx, http.MethodPost, "/channels/create", params, &out); err != nil {
+		return 0, err
+	}
+	return out.ID, nil
+}
+
+// UpdateChannel changes a channel's name or description; nil leaves one as it
+// is. Zulip rejects a rename to the name the channel already has.
+func (c *Client) UpdateChannel(ctx context.Context, id int64, name, description *string) error {
+	params := url.Values{}
+	if name != nil {
+		params.Set("new_name", *name)
+	}
+	if description != nil {
+		params.Set("description", *description)
+	}
+	return c.do(ctx, http.MethodPatch, fmt.Sprintf("/streams/%d", id), params, nil)
+}
+
+// ArchiveChannel archives a channel. Zulip keeps its messages and its name.
+func (c *Client) ArchiveChannel(ctx context.Context, id int64) error {
+	return c.do(ctx, http.MethodDelete, fmt.Sprintf("/streams/%d", id), nil, nil)
 }
 
 // Subscribe subscribes a user to an existing channel, by name. Zulip creates

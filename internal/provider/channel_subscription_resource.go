@@ -47,7 +47,8 @@ func (r *channelSubscriptionResource) Metadata(_ context.Context, req resource.M
 func (r *channelSubscriptionResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Description: "Subscribes a user, such as a bot, to an existing channel (stream). " +
-			"The channel must already exist: unlike Zulip's API, this never creates one.",
+			"The channel must already exist: unlike Zulip's API, this never creates one. " +
+			"Use zulip_channel for that.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Description:   "<user_id>:<channel_id>, which is also the import ID.",
